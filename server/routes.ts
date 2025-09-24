@@ -2,10 +2,19 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { aiService } from "./services/aiService";
-import { insertRfpSchema, insertVendorSchema, insertQuotationSchema, insertContractSchema } from "@shared/schema";
+import { insertRfpSchema, insertVendorSchema, insertQuotationSchema, insertContractSchema, insertDocumentSchema } from "@shared/schema";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
 import { z } from "zod";
 
 export async function registerRoutes(app: Express): Promise<Server> {
+  // File uploads setup
+  const configuredUploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
+  const uploadDir = path.resolve(configuredUploadDir);
+  if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+  const upload = multer({ dest: uploadDir });
+
   // Dashboard metrics
   app.get("/api/dashboard/metrics", async (req, res) => {
     try {
@@ -258,6 +267,61 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(activities);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch activities" });
+    }
+  });
+
+  // Document routes
+  app.get('/api/documents', async (_req, res) => {
+    try {
+      const docs = await storage.getDocuments();
+      res.json(docs);
+    } catch (error) {
+      res.status(500).json({ message: 'Failed to fetch documents' });
+    }
+  });
+
+  app.post('/api/documents', async (req, res) => {
+    try {
+      const validated = insertDocumentSchema.parse(req.body);
+      const doc = await storage.createDocument(validated);
+      res.status(201).json(doc);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: 'Validation error', errors: error.errors });
+      }
+      res.status(500).json({ message: 'Failed to create document' });
+    }
+  });
+
+  app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
+    try {
+      const file = req.file;
+      if (!file) {
+        return res.status(400).send('No file uploaded');
+      }
+      const metadataRaw = typeof req.body.metadata === 'string' ? req.body.metadata : '{}';
+      const metadata = JSON.parse(metadataRaw || '{}');
+
+      const relativeFilePath = path.relative(process.cwd(), file.path).replace(/\\/g, '/');
+
+      const doc = await storage.createDocument({
+        name: metadata.name || file.originalname,
+        type: path.extname(file.originalname).replace('.', '') || 'file',
+        category: metadata.category || null,
+        filePath: relativeFilePath,
+        fileSize: file.size,
+        mimeType: file.mimetype,
+        relatedEntityType: metadata.relatedEntityType || null,
+        relatedEntityId: metadata.relatedEntityId || null,
+        uploadedBy: metadata.uploadedBy || null,
+        tags: metadata.tags || null,
+        isArchived: false,
+      });
+
+      res.status(201).json(doc);
+    } catch (error) {
+      console.error('Upload error:', error);
+      res.status(500).send('Upload failed');
     }
   });
 
